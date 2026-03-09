@@ -1,0 +1,199 @@
+import numpy as np
+from scipy.optimize import linprog
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+from scipy.stats import spearmanr
+import pandas as pd
+
+# -------------------------------
+# === DEA Computation (Original CCR, output-oriented) ===
+# -------------------------------
+def run_dea_output(DMUs, epsilon=1e-6):
+    """
+    Performs DEA (CCR, output-oriented, envelopment form).
+    Maximizes h_j0 (theta_score). Efficiency = 1 / h_j0.
+    """
+    num_dm_units = len(DMUs)
+    num_inputs = len(DMUs[0]['inputs'])
+    num_outputs = len(DMUs[0]['outputs'])
+    
+    results = []
+    lp_solutions = {}
+    
+    for j0, dm_unit_j0 in enumerate(DMUs):
+        # Objective: maximize h_j0 -> minimize -h_j0
+        c = np.zeros(num_dm_units + 1)
+        c[-1] = -1
+
+        A_ub = []
+        b_ub = []
+
+        # Output constraints: -sum(lambda_j * Y_rj) + h_j0 * Y_rj0 <= 0
+        for r in range(num_outputs):
+            row = [-DMUs[j]['outputs'][r] for j in range(num_dm_units)]
+            row.append(dm_unit_j0['outputs'][r])
+            A_ub.append(row)
+            b_ub.append(0)
+
+        # Input constraints: sum(lambda_j * X_ij) + 0 * h_j0 <= X_ij0
+        for i in range(num_inputs):
+            row = [DMUs[j]['inputs'][i] for j in range(num_dm_units)]
+            row.append(0)
+            A_ub.append(row)
+            b_ub.append(dm_unit_j0['inputs'][i])
+
+        A_ub = np.array(A_ub)
+        b_ub = np.array(b_ub)
+        bounds = [(0, None)] * num_dm_units + [(epsilon, None)]
+
+        res = linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method='highs')
+        theta_score = res.x[-1] if res.success else 0.0
+        efficiency_score = round(1 / theta_score, 4) if theta_score > 0 else 0.0
+
+        lp_solutions[dm_unit_j0['name']] = {
+            'theta_score': round(theta_score, 4), # h_j0
+            'solution': res.x.tolist() if res.success else None,
+            'success': res.success,
+        }
+
+        # Identify peers
+        peers = []
+        if res.success and efficiency_score < 0.99999:
+            lambda_values = res.x[:-1]
+            for i, lambda_val in enumerate(lambda_values):
+                if lambda_val > epsilon:
+                    peers.append(f"{DMUs[i]['name']} ({lambda_val:.4f})")
+
+        results.append({
+            'country': dm_unit_j0['name'],
+            'efficiency_score': efficiency_score,
+            'is_efficient': efficiency_score >= 0.99999,
+            'peers': peers
+        })
+
+    results.sort(key=lambda x: x['efficiency_score'], reverse=True)
+    return results, lp_solutions
+    
+# -------------------------------
+# === DEA Computation (NEW CCR, input-oriented) ===
+# -------------------------------
+def run_dea_input(DMUs, epsilon=1e-6):
+    """
+    Performs DEA (CCR, input-oriented, envelopment form).
+    Minimizes theta (efficiency_score).
+    """
+    num_dm_units = len(DMUs)
+    num_inputs = len(DMUs[0]['inputs'])
+    num_outputs = len(DMUs[0]['outputs'])
+    
+    results = []
+    lp_solutions = {}
+    
+    for j0, dm_unit_j0 in enumerate(DMUs):
+        # Variables: lambda_1, ..., lambda_N, theta (N + 1 variables)
+        # Objective: minimize theta
+        c = np.zeros(num_dm_units + 1)
+        c[-1] = 1 # Coefficient for theta in the objective function
+
+        A_ub = [] # Matrix for <= constraints
+        b_ub = [] # RHS for <= constraints
+
+        # Input constraints: sum(lambda_j * X_ij) - theta * X_ij0 <= 0
+        # Variables: lambda_j (indices 0 to N-1), theta (index N)
+        for i in range(num_inputs):
+            row = [DMUs[j]['inputs'][i] for j in range(num_dm_units)] # X_ij for each lambda_j
+            row.append(-dm_unit_j0['inputs'][i]) # Coefficient for theta is -X_ij0
+            A_ub.append(row)
+            b_ub.append(0)
+# Output constraints: -sum(lambda_j * Y_rj) + 0 * theta <= -Y_rj0
+        for r in range(num_outputs):
+            row = [-DMUs[j]['outputs'][r] for j in range(num_dm_units)] # -Y_rj for each lambda_j
+            row.append(0) # Coefficient for theta is 0
+            A_ub.append(row)
+            b_ub.append(-dm_unit_j0['outputs'][r])
+
+        A_ub = np.array(A_ub)
+        b_ub = np.array(b_ub)
+
+        # Bounds: lambda_j >= 0, theta >= epsilon
+        bounds = [(0, None)] * num_dm_units + [(epsilon, None)]
+
+        # Solve the LP problem
+        res = linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method='highs')
+
+        # The efficiency score is theta, the last variable
+        efficiency_score = res.x[-1] if res.success else 0.0
+        efficiency_score = round(efficiency_score, 4)
+
+        # Save LP solution details
+        lp_solutions[dm_unit_j0['name']] = {
+            'theta_score': efficiency_score, # theta itself is the score (0 <= theta <= 1)
+            'solution': res.x.tolist() if res.success else None,
+            'success': res.success,
+        }
+
+        # Identify peers
+        peers = []
+        # Efficiency is 1 (or close to 1) for input-oriented model
+        if res.success and efficiency_score > 1.0 - epsilon: 
+            is_efficient = True
+        else:
+            is_efficient = False
+            lambda_values = res.x[:-1] # All lambda values
+            for i, lambda_val in enumerate(lambda_values):
+                if lambda_val > epsilon: # If lambda is positive, it's a peer
+                    peers.append(f"{DMUs[i]['name']} ({lambda_val:.4f})")
+
+        results.append({
+            'country': dm_unit_j0['name'],
+            'efficiency_score': efficiency_score,
+            'is_efficient': is_efficient,
+            'peers': peers
+        })
+
+    results.sort(key=lambda x: x['efficiency_score'], reverse=True)
+    return results, lp_solutions
+
+
+# -------------------------------
+# === The rest of the original code follows, with run_dea_correct renamed ===
+# -------------------------------
+
+# === Sensitivity Analysis ===
+def sensitivity_analysis(DMUs, results, perturbation=0.01, epsilon=1e-6):
+    sensitivity_results = {}
+    
+    # DETERMINE WHICH DEA FUNCTION TO USE BASED ON THE FIRST RESULT
+    # Assuming the efficiency score is 0 < score <= 1 (Input-oriented or 1/Output-oriented)
+    # The sensitivity analysis must use the same DEA model as the main run.
+    # Since the main execution will now use run_dea_input, this function needs to be updated.
+    
+    # We will assume run_dea_input is used for consistency.
+    dea_function_to_use = run_dea_input 
+
+    for j0, dm_unit_j0 in enumerate(DMUs):
+        perturbed_scores = {}
+        
+        # Original score for the DMU
+        original_score = next((r['efficiency_score'] for r in results if r['country'] == dm_unit_j0['name']), 1.0)
+        
+        # Perturbation for Inputs (Impact: Score should increase/stay the same for minimized theta)
+        for i, input_name in enumerate(input_indices.keys()):
+            dm_unit_perturbed = dm_unit_j0.copy()
+            dm_unit_perturbed['inputs'] = dm_unit_perturbed['inputs'].copy()
+            # Increase input by 1%
+            dm_unit_perturbed['inputs'][i] *= (1 + perturbation)
+            
+            # Recalculate efficiency for the perturbed DMU against the original set
+            # We must include the original DMUs (excluding j0) + the perturbed DMU at the start of the list.
+            # However, the run_dea function is designed to run all DMUs. Let's simplify and run only the perturbed one against the original DMU set.
+            
+            # The structure of the run_dea functions is problematic for isolated testing, 
+            # as it computes the score for ALL DMUs in the input list.
+            # To correctly check sensitivity for DMU_j0, we must run the DEA for ALL DMUs, 
+            # where DMU_j0 is replaced by its perturbed version.
+            
+            temp_DMUs = DMUs.copy()
+            temp_DMUs[j0] = dm_unit_perturbed
