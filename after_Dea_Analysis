@@ -1,0 +1,270 @@
+import numpy as np
+from scipy.optimize import linprog
+
+# Блок даних, наданий користувачем
+data_block = """
+Austria 40.84 61.1 66.42 2756.33 7.4 0.704 119.9 34130 145
+Belgium 14.74 76.1 73.62 3682.74 8.5 0.786 125.8 29244 200
+Bulgaria 22.58 39.7 66.32 194.9 0.7 0.020 46.7 10048 112
+Croatia 28.05 55.7 67.28 353.61 1.93 0.362 69.6 120690 96
+CzechRepublic 48.59 41.7 71.47 981.11 8 0.189 94.7 16665 149
+Denmark 44.92 38.9 57.23 5039.79 3.35 -0.527 137.6 37853 117
+Estonia 40.95 3.5 68.51 172.73 2.38 1.106 98.6 18216 138
+Finland 50.75 29.6 38.26 1769.69 3.7 1.14 134.3 32690 253
+France 22.28 44.9 48.15 21606.03 2.95 -2.22 105.3 29445 138
+Germany 21.55 66.4 78.77 18589.47 6.8 1.248 117.8 31091 130
+Greece 25.27 75.6 82.18 339.83 3.2 0.667 79.5 12144 34
+Hungary 17.36 62.1 69.43 1424.54 3.7 0.915 70.4 9548 106
+Ireland 15.25 77.9 87.67 425.47 1.68 -2.008 115.8 38642 115
+Italy 19.56 78.4 78.32 4976.76 2.08 0.578 90.3 24143 103
+Latvia 43.22 32.7 57.08 378.11 2.7 0.710 52.5 14390 98
+Lithuania 31.93 68 64.46 804.9 1.78 0.630 83.8 16115 107
+Poland 16.5 48 88 2899.62 0.9 -1.502 62.8 12740 112
+Portugal 35.16 66.9 68.27 150.14 -0.625 -0.230 85.6 15705 90
+Romania 25.76 27.9 72.47 1258.56 0.83 -0.511 33.1 9263 68
+Slovakia 16.99 57.7 63.78 417.2 0.43 0.340 65.6 9781 127
+Slovenia 25.07 49.3 60.93 141.72 4.1 0.840 95.1 20487 120
+Spain 24.85 68.4 72.38 2911.79 0.98 -0.23 89.2 22278 109
+Sweden 66.39 26.4 31.39 5921.94 3.9 1.812 134.5 31849 187
+Luxembourg 11.62 90.6 78.69 137 5 1.774 117.2 64863 234
+Nevtheland 17.15 40.45 89.13 2485.59 4.53 0.538 128.7 32404 179
+Malta 15.08 97.56 96.28 64.66 2.78 -0.625 85.8 24848 247
+Cyprus 20.21 92.21 88.83 16.93 2.85 0.403 105.4 23907 125
+"""
+
+# Розбір вхідних даних
+lines = data_block.strip().split('\n')
+countries_data = []
+for line in lines:
+    parts = line.split()
+    country_name = parts[0]
+    # Обробка назв країн з кількох слів або з помилками
+    if country_name == "CzechRepublic":
+        country_name = "Czech Republic"
+    elif country_name == "Nevtheland":
+        country_name = "Netherlands" # Виправлення типової помилки
+    else:
+        # Для інших країн, які можуть мати пробіли в назві, але в даних вони злиті
+        # Це припущення, що назви країн у data_block є одним словом або вже виправлені
+        pass
+    values = [float(x) for x in parts[1:]]
+    countries_data.append({'name': country_name, 'values': values})
+
+# Визначення індексів вхідних та вихідних показників
+# Оригінальні стовпці: Col1, Col2, Col3, Col4, Col5, Col6, Col7, Col8, Col9
+# Індекси (0-базовані): 0     1     2     3     4     5     6     7     8
+
+output_indices = {
+    'RenewableShare': 0,  # Col1: Частка відновлюваних джерел енергії
+    'GDP_Growth': 4,      # Col5: Зростання ВВП
+    'GHG_Growth_Raw': 5   # Col6: Сирі дані зростання ПГ (будуть перетворені на скорочення)
+}
+
+input_indices = {
+    'ImportDependency': 1, # Col2: Залежність від імпорту
+    'FossilShare': 2,      # Col3: Частка викопного палива
+    'Investments': 3,      # Col4: Інвестиції
+    'JobVacancy': 6,       # Col7: Рівень вакансій
+    'Income': 7,           # Col8: Дохід
+    'EnergyPerCapita': 8   # Col9: Споживання енергії на душу населення
+}
+
+# Підготовка даних для DEA
+DMUs = [] # Decision Making Units (країни)
+for country in countries_data:
+    name = country['name']
+    values = country['values']
+
+    # Вихідні показники (Outputs)
+    outputs = [
+        values[output_indices['RenewableShare']],
+        values[output_indices['GDP_Growth']],
+        -1 * values[output_indices['GHG_Growth_Raw']] # GHG_Reduction = -1 * GHG_Growth
+    ]
+
+    # Вхідні показники (Inputs)
+    inputs = [
+        values[input_indices['ImportDependency']],
+        values[input_indices['FossilShare']],
+        values[input_indices['Investments']],
+        values[input_indices['JobVacancy']],
+        values[input_indices['Income']],
+        values[input_indices['EnergyPerCapita']]
+    ]
+    DMUs.append({'name': name, 'inputs': np.array(inputs), 'outputs': np.array(outputs)})
+num_dm_units = len(DMUs)
+num_inputs = len(DMUs[0]['inputs'])
+num_outputs = len(DMUs[0]['outputs'])
+epsilon = 1e-6 # Мале значення для забезпечення позитивних ваг та уникнення ділення на нуль
+
+results = []
+lp_solutions = {} # Для зберігання детальних рішень лінійного програмування
+
+# Ітерація по кожній країні для розрахунку її ефективності
+for j0, dm_unit_j0 in enumerate(DMUs):
+    # Пряма форма (envelopment form) для CCR моделі, орієнтованої на вихід:
+    # Максимізувати h_j0 (показник ефективності)
+    # За умови:
+    # сума(lambda_j * Y_rj) >= h_j0 * Y_rj0  => -сума(lambda_j * Y_rj) + h_j0 * Y_rj0 <= 0
+    # сума(lambda_j * X_ij) <= X_ij0
+    # lambda_j >= 0
+    # h_j0 >= epsilon (показник ефективності повинен бути позитивним)
+
+    # Змінні: lambda_1, ..., lambda_N, h_j0 (N + 1 змінних)
+    # Функція цілі: мінімізувати -h_j0 (оскільки linprog мінімізує)
+    c = np.zeros(num_dm_units + 1)
+    c[-1] = -1 # Коефіцієнт для h_j0 у функції цілі
+
+    A_ub = [] # Матриця коефіцієнтів для нерівностей "менше або дорівнює"
+    b_ub = [] # Вектор правих частин для нерівностей "менше або дорівнює"
+
+    # Обмеження для вихідних показників: -сума(lambda_j * Y_rj) + h_j0 * Y_rj0 <= 0
+    for r in range(num_outputs):
+        row = [-DMUs[j]['outputs'][r] for j in range(num_dm_units)] # -Y_rj для кожного lambda_j
+        row.append(dm_unit_j0['outputs'][r]) # Коефіцієнт для h_j0
+        A_ub.append(row)
+        b_ub.append(0)
+
+    # Обмеження для вхідних показників: сума(lambda_j * X_ij) <= X_ij0
+    for i in range(num_inputs):
+        row = [DMUs[j]['inputs'][i] for j in range(num_dm_units)] # X_ij для кожного lambda_j
+        row.append(0) # Коефіцієнт для h_j0 дорівнює 0 для вхідних обмежень
+        A_ub.append(row)
+        b_ub.append(dm_unit_j0['inputs'][i])
+
+    A_ub = np.array(A_ub)
+    b_ub = np.array(b_ub)
+
+    # Межі для змінних: lambda_j >= 0, h_j0 >= epsilon
+    bounds = [(0, None)] * num_dm_units + [(epsilon, None)]
+
+    # Вирішення задачі лінійного програмування
+    res = linprog(c, A_ub=A_ub, b_ub=b_ub, bounds=bounds, method='highs')
+
+    # Отримання показника ефективності (остання змінна в res.x)
+    theta_score = res.x[-1] if res.success else 0.0
+    
+    # Виправлення: показник ефективності для орієнтованої на вихід моделі CCR
+    # зазвичай інтерпретується як 1/theta, де theta >= 1.
+    # Якщо theta_score дуже близький до 1, це означає ефективність.
+    # Якщо theta_score > 1, то 1/theta_score буде < 1, що є показником неефективності.
+    if theta_score > 0: # Уникнення ділення на нуль
+        efficiency_score = 1 / theta_score
+    else:
+        efficiency_score = 0.0 # Якщо theta_score <= 0, ефективність 0
+
+    # Заокруглення до 4 знаків після коми
+    efficiency_score = round(efficiency_score, 4)
+
+    # Збереження деталей розв'язання для поточної країни
+    lp_solutions[dm_unit_j0['name']] = {
+        'theta_score': round(theta_score, 4), # Зберігаємо оригінальне theta для відображення
+        'c': c.tolist(),
+        'A_ub': A_ub.tolist(),
+        'b_ub': b_ub.tolist(),
+        'bounds': bounds,
+        'solution': res.x.tolist() if res.success else None,
+        'objective_value': -res.fun if res.success else None, # -res.fun, оскільки ми мінімізували -h_j0
+        'success': res.success,
+        'message': res.message
+    }
+
+    # Визначення країн-еталонів (референтної групи) для неефективних країн
+    peers = []
+    # Якщо показник ефективності менше 1.0 (з урахуванням невеликої похибки)
+    if res.success and efficiency_score < 0.99999:
+        lambda_values = res.x[:-1] # Всі значення lambda, крім останнього (h_j0)
+        for i, lambda_val in enumerate(lambda_values):
+            if lambda_val > epsilon: # Якщо lambda позитивна, це країна-еталон
+                peers.append(f"{DMUs[i]['name']} ({lambda_val:.4f})")
+
+    results.append({
+        'country': dm_unit_j0['name'],
+        'efficiency_score': efficiency_score,
+        'is_efficient': efficiency_score >= 0.99999, # Перевірка на ефективність з урахуванням похибки
+        'peers': peers
+    })
+output_text += "\n## Детальні розв'язання лінійного програмування для кожної країни\n\n"
+for country_name, sol_data in lp_solutions.items():
+    output_text += f"### Країна: {country_name}\n"
+    output_text += f"Показник $\\theta$ (ефективність з моделі): `{sol_data['theta_score']}`\n"
+    output_text += f"Функція цілі (коефіцієнти c): `{sol_data['c']}`\n"
+    output_text += "Матриця обмежень (A_ub):**\n"
+    for row in sol_data['A_ub']:
+        output_text += f"  `{row}`\n"
+    output_text += f"**Вектор правих частин (b_ub): `{sol_data['b_ub']}`\n"
+    output_text += f"Межі змінних (bounds): `{sol_data['bounds']}`\n"
+    output_text += f"Успіх розв'язання: `{sol_data['success']}`\n"
+    output_text += f"Повідомлення: `{sol_data['message']}`\n"
+    if sol_data['success']:
+        output_text += f"Оптимальні значення змінних (lambda_j та $\\theta$): `{sol_data['solution']}`\n"
+        output_text += f"Оптимальне значення функції цілі (-$\\theta$): `{sol_data['objective_value']}`\n\n"
+    else:
+        output_text += "Розв'язання не знайдено.**\n\n"
+
+# Дані з зображення для кореляції
+image_sequence_str = """
+-0.5
+1.1
+4.1
+2.7
+1.8
+3.9
+1.2
+0.9
+1.1
+0.4
+2.9
+0.4
+3.1
+1
+-0.4
+4
+4.1
+2.9
+0.5
+1.7
+1.5
+3.2
+1.9
+1.8
+1.9
+2.8
+2.6
+"""
+image_values = [float(x) for x in image_sequence_str.strip().split('\n')]
+
+# Нормалізація image_values до діапазону [0, 1]
+if image_values: # Перевірка, щоб уникнути помилок, якщо список порожній
+    min_val = min(image_values)
+    max_val = max(image_values)
+    if max_val - min_val > 0: # Уникнення ділення на нуль, якщо всі значення однакові
+        normalized_image_values = [(x - min_val) / (max_val - min_val) for x in image_values]
+    else:
+        normalized_image_values = [0.0] * len(image_values) # Всі значення однакові, нормалізуємо до 0
+else:
+    normalized_image_values = []
+
+# Вилучення показників ефективності з результатів DEA
+# Важливо: використовуємо відсортовані результати, щоб порядок відповідав порядку країн у data_block,
+# якщо вихідна послідовність з зображення також відповідає цьому порядку.
+# Припускаємо, що image_values відповідає порядку країн у data_block.
+dea_efficiency_scores = [res['efficiency_score'] for res in results]
+
+# Перевірка, чи кількість значень збігається
+if len(dea_efficiency_scores) == len(normalized_image_values):
+    # Розрахунок кореляції (наприклад, коефіцієнт Пірсона)
+    correlation = np.corrcoef(dea_efficiency_scores, normalized_image_values)[0, 1]
+    output_text += f"\n## Кореляція між результатами ефективності DEA та нормалізованою послідовністю з зображення\n"
+    output_text += f"**Коефіцієнт кореляції Пірсона: `{correlation:.4f}`\n"
+    output_text += "\n**Пояснення кореляції:**\n"
+    output_text += "- Значення кореляції близьке до 1 означає сильну позитивну лінійну залежність.\n"
+    output_text += "- Значення близьке до -1 означає сильну негативну лінійну залежність.\n"
+    output_text += "- Значення близьке до 0 означає відсутність лінійної залежності.\n"
+else:
+    output_text += "\n## Кореляція між результатами ефективності DEA та нормалізованою послідовністю з зображення\n"
+    output_text += "Кількість країн у DEA аналізі не збігається з кількістю значень у наданій послідовності з зображення. Кореляція не може бути розрахована.\n"
+    output_text += f"Кількість країн DEA: {len(dea_efficiency_scores)}\n"
+    output_text += f"Кількість нормалізованих значень із зображення: {len(normalized_image_values)}\n"
+
+print(output_text)
