@@ -1,0 +1,115 @@
+import matplotlib.pyplot as plt
+import networkx as nx
+import numpy as np
+from matplotlib.patches import Patch
+
+# Country data: DEA, ETI
+countries = {
+    "Belgium": (1.0000, 69.3),
+    "Czech Republic": (1.0000, 59.2),
+    "Denmark": (1.0000, 58.6),
+    "Estonia": (1.0000, 68.2),
+    "Finland": (1.0000, 72.8),
+    "France": (1.0000, 70.6),
+    "Greece": (1.0000, 60.9),
+    "Ireland": (1.0000, 59.3),
+    "Latvia": (1.0000, 63.4),
+    "Poland": (1.0000, 59.7),
+    "Portugal": (1.0000, 65.8),
+    "Romania": (1.0000, 56.8),
+    "Slovenia": (1.0000, 62.6),
+    "Sweden": (1.0000, 78.5),
+    "Luxembourg": (1.0000, 64.2),
+    "Malta": (1.0000, 54.9),
+    "Cyprus": (1.0000, 56.4),
+    "Austria": (0.9908, 69.3),
+    "Bulgaria": (0.9641, 57.2),
+    "Germany": (0.9287, 67.5),
+    "Hungary": (0.8072, 64.3),
+    "Croatia": (0.7224, 62.0),
+    "Lithuania": (0.6716, 61.2),
+    "Spain": (0.6153, 65.0),
+    "Slovakia": (0.5783, 58.8),
+    "Netherlands": (0.5505, 68.8),
+    "Italy": (0.4390, 60.6),
+}
+
+# Referent groups
+referents = {
+    "Austria": ["Belgium", "Czech Republic", "Sweden"],
+    "Bulgaria": ["Czech Republic", "Ireland", "Latvia", "Portugal", "Romania"],
+    "Germany": ["Czech Republic", "Greece"],
+    "Hungary": ["Czech Republic"],
+    "Croatia": ["Greece", "Ireland", "Latvia", "Portugal", "Slovenia", "Cyprus"],
+    "Lithuania": ["Greece", "Latvia"],
+    "Spain": ["Czech Republic", "Denmark", "France", "Latvia", "Portugal", "Romania"],
+    "Slovakia": ["Latvia"],
+    "Netherlands": ["Czech Republic", "Estonia"],
+    "Italy": ["Czech Republic", "Greece", "Latvia", "Sweden"],
+}
+
+# Determine color categories
+colors = {}
+for country, (dea, eti) in countries.items():
+    if dea >= 1.0:
+        if eti < 62.6:
+            colors[country] = 'green'  # 🟢 High DEA, Low ETI
+        else:
+            colors[country] = 'blue'   # 🔵 High DEA, High ETI
+    else:
+        if eti < 62.6:
+            colors[country] = 'orange'  # 🟠 Low DEA, Low ETI
+        else:
+            colors[country] = 'red'     # 🔴 Low DEA, High ETI
+
+# Extract DEA and ETI lists for correct medians
+dea_values = [v[0] for v in countries.values()]
+eti_values = [v[1] for v in countries.values()]
+median_dea = sorted(dea_values)[len(dea_values) // 2]   # = 1.0000
+median_eti = sorted(eti_values)[len(eti_values) // 2]   # = 62.6
+
+# Plot setup
+fig, ax = plt.subplots(figsize=(14, 9))
+
+# Plot points and labels
+for country, (dea, eti) in countries.items():
+    ax.scatter(dea, eti, color=colors[country], s=100, edgecolors='black', zorder=3)
+    ax.text(dea + 0.005, eti + 0.4, country, fontsize=8)
+
+# Referent lines
+for country, refs in referents.items():
+    x0, y0 = countries[country]
+    for ref in refs:
+        x1, y1 = countries[ref]
+        ax.plot([x0, x1], [y0, y1], color='gray', linestyle='--', linewidth=0.8, zorder=1)
+
+# Draw correct median cross
+ax.axvline(median_dea, color='black', linestyle='--', linewidth=1.2)
+ax.axhline(median_eti, color='black', linestyle='--', linewidth=1.2)
+
+# Annotate quadrants
+ax.text(0.91, 76, '🟢 Best', fontsize=12, color='green')
+ax.text(0.91, 55, '🔵 High DEA, Low ETI', fontsize=10, color='blue')
+ax.text(0.45, 55, '🟠 Low DEA, Low ETI', fontsize=10, color='orange')
+ax.text(0.45, 76, '🔴 Worst', fontsize=12, color='red')
+
+# Axes setup
+ax.set_xlabel("DEA Score (Efficiency)", fontsize=12)
+ax.set_ylabel("ETI Score", fontsize=12)
+ax.set_title("Efficiency Matrix: DEA vs ETI with Median Cross", fontsize=16)
+ax.grid(True, linestyle='--', alpha=0.5)
+ax.set_xlim(0.4, 1.05)
+ax.set_ylim(54, 80)
+
+# Legend
+legend_elements = [
+    Patch(facecolor='green', edgecolor='black', label='🟢 High DEA, Low ETI'),
+    Patch(facecolor='blue', edgecolor='black', label='🔵 High DEA, High ETI'),
+    Patch(facecolor='orange', edgecolor='black', label='🟠 Low DEA, Low ETI'),
+    Patch(facecolor='red', edgecolor='black', label='🔴 Low DEA, High ETI'),
+    Patch(facecolor='none', edgecolor='black', linestyle='--', label='Median Cross')
+]
+ax.legend(handles=legend_elements, loc='upper left')
+
+plt.tight_layout()
+plt.show()
